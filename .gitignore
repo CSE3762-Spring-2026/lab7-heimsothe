@@ -1,0 +1,17 @@
+# OS files
+.DS_Store
+
+# IDE files
+.vscode/
+
+# Compiled binaries
+client
+server
+
+# Debug symbol directories
+*.dSYM/
+
+# Chunk output
+CHUNKS/
+client_output.txt
+server_output.txt
