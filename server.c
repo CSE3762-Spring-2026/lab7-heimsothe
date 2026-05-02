@@ -381,9 +381,9 @@ void handleQuery(int sd, struct FileInfo *head, struct sockaddr_in *from) {
 
         // Iterate through the node's peers.
         for (int i = 0; i < n->numberOfPeers; i++) {
-            // Add the node clientIP and clientPort to the file object arrays.
-            cJSON_AddItemToArray(ips,   cJSON_CreateString(n->clientIP[i]));
-            cJSON_AddItemToArray(ports, cJSON_CreateNumber(n->clientPort[i]));
+            // Add the peer's IP and Port to the file object arrays.
+            cJSON_AddItemToArray(ips,   cJSON_CreateString(n->peers[i].IP));
+            cJSON_AddItemToArray(ports, cJSON_CreateNumber(n->peers[i].Port));
         }
 
         // Add the file object to the files array.

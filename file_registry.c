@@ -67,8 +67,8 @@ static int isClientRegistered(struct FileInfo *node, const char *ip, int port) {
     for (int i = 0; i < node->numberOfPeers; i++) {
         /* Check both IP and port - a client is uniquely identified
          * by the (IP, port) pair from recvfrom(). */
-        if (strcmp(node->clientIP[i], ip) == 0 &&
-            node->clientPort[i] == port) {
+        if (strcmp(node->peers[i].IP, ip) == 0 &&
+            node->peers[i].Port == port) {
             return 1;  // Duplicate found
         }
     }
@@ -107,9 +107,9 @@ static int addPeerToFile(struct FileInfo *node, const char *ip, int port) {
      * Add the new client to the next available slot.
      * numberOfPeers == count and the index for the next insertion.
      * ---------------------------------------------------------- */
-    strncpy(node->clientIP[node->numberOfPeers], ip, INET_ADDRSTRLEN - 1);
-    node->clientIP[node->numberOfPeers][INET_ADDRSTRLEN - 1] = '\0';
-    node->clientPort[node->numberOfPeers] = port;
+    strncpy(node->peers[node->numberOfPeers].IP, ip, INET_ADDRSTRLEN - 1);
+    node->peers[node->numberOfPeers].IP[INET_ADDRSTRLEN - 1] = '\0';
+    node->peers[node->numberOfPeers].Port = port;
     node->numberOfPeers++;
 
     return 0;  // Success
@@ -463,8 +463,8 @@ void printFileList(struct FileInfo *head) {
         for (int i = 0; i < current->numberOfPeers; i++) {
             printf("  %d. %s:%d\n",
                    i + 1,
-                   current->clientIP[i],
-                   current->clientPort[i]);
+                   current->peers[i].IP,
+                   current->peers[i].Port);
         }
 
         current = current->next;

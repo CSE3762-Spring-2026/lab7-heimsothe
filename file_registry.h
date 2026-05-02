@@ -20,24 +20,36 @@
 #define MAXPEERS 100      // Maximum number of clients per file
 
 /* ================================================================
+ * Peer struct:
+ * Represents a single peer that holds a file. Mirrors one IPInfo[i]
+ * object from queryResponse:
+ *   IP   <-> JSON "IP"
+ *   Port <-> JSON "Port"
+ * ================================================================ */
+typedef struct {
+    char IP[INET_ADDRSTRLEN];
+    int  Port;
+} Peer;
+
+
+/* ================================================================
  * FileInfo struct:
  * Represents one file in the registry linked list.
  *
  * Fields:
  *  - filename: the file's name
  *  - fullFileHash: SHA-256 hash (64 hex chars + null terminator)
- *  - clientIP: array of client IP address strings
- *  - clientPort: array of client port numbers (parallel to clientIP)
- *  - numberOfPeers: how many clients have registered this file
+ *  - fileSize: file size in bytes
+ *  - peers: array of (IP, Port) Peer entries holding this file
+ *  - numberOfPeers: how many peers have registered this file
  *  - next: pointer to the next node in the linked list
- * 
+ *
  * ================================================================ */
 struct FileInfo {
     char    filename[100];
     char    fullFileHash[65];
     int64_t fileSize;
-    char    clientIP[MAXPEERS][INET_ADDRSTRLEN];
-    int     clientPort[MAXPEERS];
+    Peer    peers[MAXPEERS];
     int     numberOfPeers;
     struct FileInfo *next;
 };
