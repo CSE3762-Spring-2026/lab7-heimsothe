@@ -17,7 +17,8 @@
 #include <stdint.h>      // for int64_t
 #include "libs/cJSON.h"  // for cJSON type in registerFile()
 
-#define MAXPEERS 100      // Maximum number of clients per file
+#define MAXPEERS  100     // Maximum number of clients per file
+#define MAXCHUNKS 1024    // Caps individual file size at ~500 MiB
 
 /* ================================================================
  * Peer struct:
@@ -33,6 +34,20 @@ typedef struct {
 
 
 /* ================================================================
+ * ChunkMeta struct:
+ * Represents one chunk's metadata. Mirrors one chunk_hashes[i]
+ * object from upload / queryResponse:
+ *   chunkName <-> JSON "chunkName" (SHA-256 hex of chunk bytes)
+ *   chunkSize <-> JSON "chunkSize" (bytes)
+ * Note: chunkName is also the chunk's filename on disk under CHUNKS/.
+ * ================================================================ */
+typedef struct {
+    char    chunkName[65];      // 64 hex + null
+    int32_t chunkSize;
+} ChunkMeta;
+
+
+/* ================================================================
  * FileInfo struct:
  * Represents one file in the registry linked list.
  *
@@ -42,15 +57,22 @@ typedef struct {
  *  - fileSize: file size in bytes
  *  - peers: array of (IP, Port) Peer entries holding this file
  *  - numberOfPeers: how many peers have registered this file
+ *  - chunks: array of ChunkMeta entries describing each chunk
+ *  - numberOfChunks: how many chunks compose this file
  *  - next: pointer to the next node in the linked list
  *
  * ================================================================ */
 struct FileInfo {
-    char    filename[100];
-    char    fullFileHash[65];
-    int64_t fileSize;
-    Peer    peers[MAXPEERS];
-    int     numberOfPeers;
+    char       filename[100];
+    char       fullFileHash[65];
+    int64_t    fileSize;
+
+    Peer       peers[MAXPEERS];
+    int        numberOfPeers;
+
+    ChunkMeta  chunks[MAXCHUNKS];
+    int        numberOfChunks;
+
     struct FileInfo *next;
 };
 
