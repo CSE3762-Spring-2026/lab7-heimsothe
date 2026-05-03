@@ -272,6 +272,41 @@ int registerFile(struct FileInfo **head, cJSON *fileObj,
             return -1;
         }
 
+        /* ------------------------------------------------------
+         * On first upload of hash populate chunks[] from the
+         * upload's chunk_hashes array. Subsequent uploads of
+         * the same file/same hash only add a peer.
+         * ------------------------------------------------------ */
+        cJSON *chunksArr = cJSON_GetObjectItem(fileObj, "chunk_hashes");
+        if (cJSON_IsArray(chunksArr)) {
+            int n = cJSON_GetArraySize(chunksArr);
+            if (n > MAXCHUNKS) {
+                printf("Error: file '%s' has %d chunks, exceeds MAXCHUNKS (%d)\n",
+                       filename, n, MAXCHUNKS);
+                free(newNode);
+                return -1;
+            }
+            for (int i = 0; i < n; i++) {
+                cJSON *cm = cJSON_GetArrayItem(chunksArr, i);
+                const char *cname = cJSON_GetStringValue(
+                    cJSON_GetObjectItem(cm, "chunkName"));
+                cJSON *csizeItem = cJSON_GetObjectItem(cm, "chunkSize");
+                if (cname == NULL || !cJSON_IsNumber(csizeItem)) {
+                    printf("Error: malformed chunk_hashes[%d] in upload of '%s'\n",
+                           i, filename);
+                    free(newNode);
+                    return -1;
+                }
+                strncpy(newNode->chunks[i].chunkName, cname,
+                        sizeof(newNode->chunks[i].chunkName) - 1);
+                newNode->chunks[i].chunkName[
+                    sizeof(newNode->chunks[i].chunkName) - 1] = '\0';
+                newNode->chunks[i].chunkSize =
+                    (int32_t)cJSON_GetNumberValue(csizeItem);
+            }
+            newNode->numberOfChunks = n;
+        }
+
         // Insert at head of linked list
         newNode->next = *head;
         *head = newNode;

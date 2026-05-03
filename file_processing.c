@@ -135,8 +135,12 @@ cJSON *processFile(const char *filePath, const char *fileName,
         fwrite(buffer, 1, bytesRead, chunkFp);
         fclose(chunkFp);
 
-        // Add the chunk hash hex string to the JSON array
-        cJSON_AddItemToArray(chunkHashesArray, cJSON_CreateString(chunkHexStr));
+        /* Build a {chunkName, chunkSize} object per chunk and
+         * append to the chunk_hashes array. */
+        cJSON *chunkObj = cJSON_CreateObject();
+        cJSON_AddStringToObject(chunkObj, "chunkName", chunkHexStr);
+        cJSON_AddNumberToObject(chunkObj, "chunkSize", (double)bytesRead);
+        cJSON_AddItemToArray(chunkHashesArray, chunkObj);
         chunkCount++;
     }
 
@@ -175,7 +179,7 @@ cJSON *processFile(const char *filePath, const char *fileName,
     }
 
     cJSON_AddStringToObject(fileObj, "requestType", "upload");
-    cJSON_AddStringToObject(fileObj, "fileName", fileName);
+    cJSON_AddStringToObject(fileObj, "filename", fileName);
     cJSON_AddNumberToObject(fileObj, "fileSize", fileSize);
     cJSON_AddNumberToObject(fileObj, "numberOfChunks", chunkCount);
     cJSON_AddItemToObject(fileObj, "chunk_hashes", chunkHashesArray);
