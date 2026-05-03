@@ -79,4 +79,27 @@ void setupSocket(int *sd, int port, struct sockaddr_in *address, ProgramMode mod
 int bindClientPort(int sd, int port);
 
 
+/* ================================================================
+ * discoverSelfIP():
+ * Determine this client's local IP as the kernel would route to
+ * the given destination (e.g. the multicast group address).
+ *
+ * Uses the connect()-on-UDP: connect() doesn't send a packet.
+ * It consults the routing table and stamps the chosen local
+ * interface IP onto the socket. getsockname then reports it.
+ *
+ * The IP returned matches the IP the server captures via recvfrom
+ * on uploads, because both code paths consult the same routing
+ * table for the same destination.
+ *
+ * Parameters:
+ *   server - destination address (typically the multicast group)
+ *   outIP  - buffer to receive the IP string
+ *   outLen - sizeof outIP (must be >= INET_ADDRSTRLEN)
+ *
+ * Returns: 0 on success, -1 on error (perror printed).
+ * ================================================================ */
+int discoverSelfIP(struct sockaddr_in *server, char *outIP, size_t outLen);
+
+
 #endif /* UTILS_H */

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -177,6 +178,57 @@ int bindClientPort(int sd, int port) {
         perror("bind(UDP client port)");
         return -1;
     }
+    return 0;
+}
+
+
+/* ================================================================
+ * discoverSelfIP():
+ * Determine this client's local IP as the kernel would route to
+ * the given destination using connect()-on-UDP.
+ *
+ * Parameters:
+ *   server - destination address (typically the multicast group)
+ *   outIP  - buffer to receive the IP string
+ *   outLen - sizeof outIP (must be >= INET_ADDRSTRLEN)
+ *
+ * Returns: 0 on success, -1 on error (perror printed).
+ * ================================================================ */
+int discoverSelfIP(struct sockaddr_in *server, char *outIP, size_t outLen) {
+    // Step 1: open a throwaway UDP socket.
+    int probe = socket(AF_INET, SOCK_DGRAM, 0);
+    if (probe < 0) {
+        perror("socket(probe)");
+        return -1;
+    }
+
+    /* ----------------------------------------------------------
+     * Step 2: connect() to the destination (no packet is sent).
+     * Forces the kernel to do a route lookup and stamp the chosen
+     * local interface IP onto the socket.
+     * ---------------------------------------------------------- */
+    if (connect(probe, (struct sockaddr *)server, sizeof(*server)) < 0) {
+        perror("connect(probe)");
+        close(probe);
+        return -1;
+    }
+
+    // Step 3: read back the local IP.
+    struct sockaddr_in local;
+    socklen_t localLen = sizeof(local);
+    if (getsockname(probe, (struct sockaddr *)&local, &localLen) < 0) {
+        perror("getsockname(probe)");
+        close(probe);
+        return -1;
+    }
+
+    if (inet_ntop(AF_INET, &local.sin_addr, outIP, (socklen_t)outLen) == NULL) {
+        perror("inet_ntop");
+        close(probe);
+        return -1;
+    }
+
+    close(probe);
     return 0;
 }
 
