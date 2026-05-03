@@ -340,16 +340,18 @@ void dispatchRequest(int sd, cJSON *obj, struct FileInfo **head,
  *     "requestType": "queryResponse",
  *     "files": [
  *       {
- *         "filename":     "...",
- *         "fileSize":     ...,
- *         "fullFileHash": "...",
- *         "clientIPs":    ["...", "..."],
- *         "ports":        [..., ...]
+ *         "filename":       "...",
+ *         "fileSize":       ...,
+ *         "fullFileHash":   "...",
+ *         "IPInfo":         [{ "IP": "...", "Port": ... }, ...],
+ *         "numberOfPeers":  ...,
+ *         "numberOfChunks": ...,
+ *         "chunk_hashes":   [{ "chunkName": "...", "chunkSize": ... }, ...]
  *       },
  *       ...
  *     ]
  *   }
- * 
+ *
  * ================================================================ */
 void handleQuery(int sd, struct FileInfo *head, struct sockaddr_in *from) {
     // Step 1: Build the root queryResponse object
@@ -375,15 +377,26 @@ void handleQuery(int sd, struct FileInfo *head, struct sockaddr_in *from) {
         cJSON_AddNumberToObject(f, "fileSize",     (double)n->fileSize);
         cJSON_AddStringToObject(f, "fullFileHash", n->fullFileHash);
 
-        // Add the clientIPs and ports arrays to the file object.
-        cJSON *ips   = cJSON_AddArrayToObject(f, "clientIPs");
-        cJSON *ports = cJSON_AddArrayToObject(f, "ports");
-
-        // Iterate through the node's peers.
+        // IPInfo: array of {IP, Port} objects.
+        cJSON *ipInfo = cJSON_AddArrayToObject(f, "IPInfo");
         for (int i = 0; i < n->numberOfPeers; i++) {
-            // Add the peer's IP and Port to the file object arrays.
-            cJSON_AddItemToArray(ips,   cJSON_CreateString(n->peers[i].IP));
-            cJSON_AddItemToArray(ports, cJSON_CreateNumber(n->peers[i].Port));
+            cJSON *peer = cJSON_CreateObject();
+            cJSON_AddStringToObject(peer, "IP",   n->peers[i].IP);
+            cJSON_AddNumberToObject(peer, "Port", n->peers[i].Port);
+            cJSON_AddItemToArray(ipInfo, peer);
+        }
+
+        cJSON_AddNumberToObject(f, "numberOfPeers",  n->numberOfPeers);
+        cJSON_AddNumberToObject(f, "numberOfChunks", n->numberOfChunks);
+
+        // chunk_hashes: array of {chunkName, chunkSize} objects.
+        cJSON *chunksArr = cJSON_AddArrayToObject(f, "chunk_hashes");
+        for (int i = 0; i < n->numberOfChunks; i++) {
+            cJSON *cm = cJSON_CreateObject();
+            cJSON_AddStringToObject(cm, "chunkName", n->chunks[i].chunkName);
+            cJSON_AddNumberToObject(cm, "chunkSize",
+                                    (double)n->chunks[i].chunkSize);
+            cJSON_AddItemToArray(chunksArr, cm);
         }
 
         // Add the file object to the files array.

@@ -163,44 +163,42 @@ static struct FileInfo *createFileInfo(const char *filename, const char *hash,
 
 
 /* ================================================================
- * peerAtIndex():
- * Validate and extract one (ip, port) peer from the parallel
- * clientIPs[] / ports[] arrays at index i. On success, writes the
- * extracted values into *outIP and *outPort and returns 1. On
- * failure, logs a warning and returns 0 (caller should skip this peer).
+ * peerFromIPInfo():
+ * Validate and extract one (IP, Port) peer from a queryResponse
+ * IPInfo[i] object. On success, writes extracted values into *outIP
+ * and *outPort and returns 1. On failure, logs a warning and returns
+ * 0 (caller should skip this peer).
  *
- * A peer is considered valid when:
- *   - clientIPs[i] is a non-empty JSON string
- *   - ports[i]     is a JSON number in the range 1..65535
+ * A peer is valid when:
+ *   - obj is an object with string "IP" (non-empty) and number "Port"
+ *   - Port is in the range 1..65535
  * ================================================================ */
-static int peerAtIndex(cJSON *ipsArr, cJSON *portsArr, int i,
-                       const char *filename,
-                       const char **outIP, int *outPort) {
-    const char *ip = cJSON_GetStringValue(cJSON_GetArrayItem(ipsArr, i));
-    cJSON *portItem = cJSON_GetArrayItem(portsArr, i);
-
-    if (ip == NULL || ip[0] == '\0' || !cJSON_IsNumber(portItem)) {
-        printf("Warning: queryResponse file '%s' skipping malformed peer at index %d\n",
+static int peerFromIPInfo(cJSON *ipInfoItem, int i, const char *filename,
+                          const char **outIP, int *outPort) {
+    if (!cJSON_IsObject(ipInfoItem)) {
+        printf("Warning: queryResponse file '%s' IPInfo[%d] not an object\n",
                filename, i);
         return 0;
     }
-
-    int port = (int)cJSON_GetNumberValue(portItem);
-    if (port < 1 || port > 65535) {
-        printf("Warning: queryResponse file '%s' skipping out-of-range port %d at index %d\n",
-               filename, port, i);
+    const char *ip = cJSON_GetStringValue(cJSON_GetObjectItem(ipInfoItem, "IP"));
+    cJSON *portItem = cJSON_GetObjectItem(ipInfoItem, "Port");
+    if (ip == NULL || ip[0] == '\0' || !cJSON_IsNumber(portItem)) {
+        printf("Warning: queryResponse file '%s' IPInfo[%d] missing IP or Port\n",
+               filename, i);
         return 0;
     }
-
+    int port = (int)cJSON_GetNumberValue(portItem);
+    if (port < 1 || port > 65535) {
+        printf("Warning: queryResponse file '%s' IPInfo[%d] port out of range (%d)\n",
+               filename, i, port);
+        return 0;
+    }
     *outIP = ip;
     *outPort = port;
     return 1;
 }
 
 
-/* ================================================================
- *                          PUBLIC API
- * ================================================================ */
 
 /* ================================================================
  * registerFile():
@@ -318,10 +316,9 @@ int registerFile(struct FileInfo **head, cJSON *fileObj,
 
 /* ================================================================
  * registerFileFromQueryResponse():
- * Extracts fileName, fileSize, fullFileHash, and the parallel
- * clientIPs[] / ports[] arrays. Merges one queryResponse file
- * entry's peers into the aggregated registry, keyed by
- * fullFileHash.
+ * Extracts filename, fileSize, fullFileHash, the IPInfo[] peer
+ * objects, and the chunk_hashes[] objects. Merges one queryResponse
+ * file entry into the aggregated registry, keyed by fullFileHash.
  *
  * Parameters:
  *  - head:    pointer to pointer to the linked list head
@@ -345,52 +342,35 @@ int registerFileFromQueryResponse(struct FileInfo **head, cJSON *fileObj) {
      * cJSON_GetStringValue() then extracts the string value, 
      * returning NULL if the node isn't a string.
      * ---------------------------------------------------------- */
-    cJSON *nameItem = cJSON_GetObjectItem(fileObj, "fileName");
+    cJSON *nameItem = cJSON_GetObjectItem(fileObj, "filename");
     cJSON *hashItem = cJSON_GetObjectItem(fileObj, "fullFileHash");
     cJSON *sizeItem = cJSON_GetObjectItem(fileObj, "fileSize");
 
     const char *filename = cJSON_GetStringValue(nameItem);
     const char *hash     = cJSON_GetStringValue(hashItem);
 
-    // Validate, queryResponse file must have fileName, fullFileHash, and fileSize fields.
     if (filename == NULL || hash == NULL || !cJSON_IsNumber(sizeItem)) {
-        printf("Error: queryResponse file missing 'fileName', 'fullFileHash', or 'fileSize' field\n");
+        printf("Error: queryResponse file missing 'filename', 'fullFileHash', or 'fileSize'\n");
         return -1;
     }
 
     int64_t fileSize = (int64_t)cJSON_GetNumberValue(sizeItem);
 
-    // Step 2: Extract parallel clientIPs[] / ports[] arrays
-    cJSON *ipsArr   = cJSON_GetObjectItem(fileObj, "clientIPs");
-    cJSON *portsArr = cJSON_GetObjectItem(fileObj, "ports");
-
-    // Validate, queryResponse file must have clientIPs[] and ports[] arrays.
-    if (!cJSON_IsArray(ipsArr) || !cJSON_IsArray(portsArr)) {
-        printf("Error: queryResponse file '%s' missing clientIPs[] or ports[]\n",
-               filename);
+    // Step 2: Locate IPInfo array.
+    cJSON *ipInfo = cJSON_GetObjectItem(fileObj, "IPInfo");
+    if (!cJSON_IsArray(ipInfo)) {
+        printf("Error: queryResponse file '%s' missing IPInfo[] array\n", filename);
         return -1;
     }
+    int peerCount = cJSON_GetArraySize(ipInfo);
 
-    int ipCount   = cJSON_GetArraySize(ipsArr);
-    int portCount = cJSON_GetArraySize(portsArr);
-    if (ipCount != portCount) {
-        printf("Error: queryResponse file '%s' has mismatched clientIPs/ports "
-               "lengths (%d vs %d)\n", filename, ipCount, portCount);
-        return -1;
-    }
-
-    /* ----------------------------------------------------------
-     * Step 3: Find or create the FileInfo node for this hash.
-     * 
-     * If FileInfo node already exists, merge peers into the
-     * existing node.
-     * ---------------------------------------------------------- */
+    // Step 3: Find or create the FileInfo node for this hash.
     struct FileInfo *node = findFileByHash(*head, hash);
 
     // New file, create a node and insert at the head of the linked list.
     if (node == NULL) {
         // An entry with no peers can't be downloaded from - skip it.
-        if (ipCount == 0) {
+        if (peerCount == 0) {
             printf("Warning: queryResponse file '%s' has no peers, skipping\n",
                    filename);
             return 0;
@@ -399,8 +379,9 @@ int registerFileFromQueryResponse(struct FileInfo **head, cJSON *fileObj) {
         // Extract and validate peer 0. If it's bad, skip the entire entry.
         const char *firstIP;
         int firstPort;
-        if (!peerAtIndex(ipsArr, portsArr, 0, filename, &firstIP, &firstPort)) {
-            printf("Warning: queryResponse file '%s' has malformed peer at index 0, skipping\n",
+        if (!peerFromIPInfo(cJSON_GetArrayItem(ipInfo, 0), 0,
+                            filename, &firstIP, &firstPort)) {
+            printf("Warning: queryResponse file '%s' has malformed IPInfo[0], skipping\n",
                    filename);
             return 0;
         }
@@ -412,18 +393,49 @@ int registerFileFromQueryResponse(struct FileInfo **head, cJSON *fileObj) {
             return -1;
         }
 
-        // Insert at head of linked list
-        node->next = *head;
-        *head = node;
-
         // Add remaining peers, skipping invalid ones.
-        for (int i = 1; i < ipCount; i++) {
+        for (int i = 1; i < peerCount; i++) {
             const char *ip;
             int port;
-            if (peerAtIndex(ipsArr, portsArr, i, filename, &ip, &port)) {
+            if (peerFromIPInfo(cJSON_GetArrayItem(ipInfo, i), i,
+                               filename, &ip, &port)) {
                 addPeerToFile(node, ip, port);
             }
         }
+
+        // Step 4 (new node only): populate chunks[] from chunk_hashes.
+        cJSON *chunksArr = cJSON_GetObjectItem(fileObj, "chunk_hashes");
+        if (cJSON_IsArray(chunksArr)) {
+            int n = cJSON_GetArraySize(chunksArr);
+            if (n > MAXCHUNKS) {
+                printf("Error: queryResponse file '%s' has %d chunks > MAXCHUNKS (%d)\n",
+                       filename, n, MAXCHUNKS);
+                free(node);
+                return -1;
+            }
+            for (int i = 0; i < n; i++) {
+                cJSON *cm = cJSON_GetArrayItem(chunksArr, i);
+                const char *cname = cJSON_GetStringValue(
+                    cJSON_GetObjectItem(cm, "chunkName"));
+                cJSON *csizeItem = cJSON_GetObjectItem(cm, "chunkSize");
+                if (cname == NULL || !cJSON_IsNumber(csizeItem)) {
+                    printf("Warning: malformed chunk_hashes[%d] in queryResponse for '%s'\n",
+                           i, filename);
+                    continue;
+                }
+                strncpy(node->chunks[i].chunkName, cname,
+                        sizeof(node->chunks[i].chunkName) - 1);
+                node->chunks[i].chunkName[
+                    sizeof(node->chunks[i].chunkName) - 1] = '\0';
+                node->chunks[i].chunkSize =
+                    (int32_t)cJSON_GetNumberValue(csizeItem);
+            }
+            node->numberOfChunks = n;
+        }
+
+        // Insert at head of linked list
+        node->next = *head;
+        *head = node;
         return 1;  // Created a new node = state changed.
     }
 
@@ -431,12 +443,12 @@ int registerFileFromQueryResponse(struct FileInfo **head, cJSON *fileObj) {
     else {
         // Flag whether addPeerToFile accepted any new peers (returned 0)
         int anyAdded = 0;
-        for (int i = 0; i < ipCount; i++) {
+        for (int i = 0; i < peerCount; i++) {
             const char *ip;
             int port;
-            // Extract and validate peer i. If it's bad, skip it.
-            if (peerAtIndex(ipsArr, portsArr, i, filename, &ip, &port)) {
-                // Try to add the peer to the node. If it's a duplicate, it will return -1.
+            if (peerFromIPInfo(cJSON_GetArrayItem(ipInfo, i), i,
+                               filename, &ip, &port)) {
+                // Try to add the peer to the node. Duplicate returns -1.
                 if (addPeerToFile(node, ip, port) == 0) {
                     anyAdded = 1;
                 }
@@ -492,6 +504,7 @@ void printFileList(struct FileInfo *head) {
     while (current != NULL) {
         printf("File: %s\n", current->filename);
         printf("Hash: %s\n", current->fullFileHash);
+        printf("Chunks: %d\n", current->numberOfChunks);
         printf("Peers (%d):\n", current->numberOfPeers);
 
         // Print each registered client's IP:port
