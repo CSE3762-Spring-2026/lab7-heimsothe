@@ -154,3 +154,30 @@ void setupSocket(int *sd, int port, struct sockaddr_in *address, ProgramMode mod
 }
 
 
+/* ================================================================
+ * bindClientPort():
+ * Explicitly bind a UDP socket to a chosen local port. Used so the
+ * UDP source port the server captures via recvfrom equals the
+ * client's TCP listen port.
+ *
+ * Parameters:
+ *   sd   - UDP socket descriptor to bind
+ *   port - desired local port (host byte order)
+ *
+ * Returns: 0 on success, -1 on error (perror printed).
+ * ================================================================ */
+int bindClientPort(int sd, int port) {
+    struct sockaddr_in local;
+    memset(&local, 0, sizeof(local));
+    local.sin_family      = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    local.sin_port        = htons(port);
+
+    if (bind(sd, (struct sockaddr *)&local, sizeof(local)) < 0) {
+        perror("bind(UDP client port)");
+        return -1;
+    }
+    return 0;
+}
+
+

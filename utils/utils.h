@@ -64,4 +64,19 @@ void validateArguments(int argc, char *argv[], struct in_addr *addr,
 void setupSocket(int *sd, int port, struct sockaddr_in *address, ProgramMode mode);
 
 
+/* ================================================================
+ * bindClientPort():
+ * Explicitly bind a UDP socket (e.g., the client's send/recv socket)
+ * to a chosen local port. Used so the UDP source port the server
+ * captures via recvfrom equals the client's TCP listen port.
+ *
+ * Parameters:
+ *   sd   - UDP socket descriptor to bind
+ *   port - desired local port (host byte order)
+ *
+ * Returns: 0 on success, -1 on error (perror printed).
+ * ================================================================ */
+int bindClientPort(int sd, int port);
+
+
 #endif /* UTILS_H */
