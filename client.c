@@ -34,6 +34,7 @@
 #include "utils/utils.h"
 #include "file_processing.h"
 #include "file_registry.h"      // struct FileInfo, registerFileFromQueryResponse
+#include "chunk_transfer.h"     // setupChunkListener, retrieveFile, serveChunkRequest
 
 #define BUFFER_SIZE 65508
 
@@ -56,20 +57,26 @@ static int  handleIncomingResponse(int sd, struct FileInfo **aggregated);
  * Flow:
  *   Phase 1 setup and upload:
  *     1. Validate arguments (multicast IP, port, directory path)
- *     2. Create socket and set destination address
- *     3. Create CHUNKS/ subdirectory
- *     4. Upload file metadata for each file in the directory
+ *     2. Open TCP listener (kernel-picked ephemeral port)
+ *     3. Create UDP socket and set destination address
+ *     4. Bind UDP socket to the same port as the TCP listener
+ *     5. Discover self IP via connect-on-UDP probe
+ *     6. Create CHUNKS/ subdirectory
+ *     7. Upload file metadata for each file in the directory
  *   Phase 2 event loop:
- *     5. select() on stdin + socket, dispatch to menu handler or
+ *     8. select() on stdin + socket, dispatch to menu handler or
  *        incoming queryResponse handler until user chooses exit
  *   Phase 3 cleanup:
- *     6. Free aggregated registry and close socket
+ *     9. Free aggregated registry and close sockets
  * ================================================================ */
 int main(int argc, char *argv[]) {
     int sd;                             // Socket descriptor
     struct sockaddr_in server_address;  // Server address
     int portNumber;                     // Port number
     char *dirPath;                      // Directory path
+    int  tcpListenSd;                   // TCP listener socket (peer-to-peer)
+    int  myListenPort;                  // assigned listener port
+    char myIP[INET_ADDRSTRLEN];         // this client's IP (per server's view)
 
     printf("========================SETUP========================\n");
 
@@ -81,16 +88,54 @@ int main(int argc, char *argv[]) {
     validateArguments(argc, argv, &server_address.sin_addr, &portNumber, &dirPath, MODE_CLIENT);
 
     /* ----------------------------------------------------------
-     * Step 2: Create UDP socket
+     * Step 2: Open the TCP listener for incoming getChunk requests.
+     * Kernel picks an ephemeral port; we read it back via
+     * getsockname so we can later bind UDP to the same number.
+     * ---------------------------------------------------------- */
+    if (setupChunkListener(&tcpListenSd, &myListenPort) != 0) {
+        printf("Error: Could not set up TCP listener\n");
+        exit(1);
+    }
+    printf("TCP listener on port %d\n", myListenPort);
+
+    /* ----------------------------------------------------------
+     * Step 3: Create UDP socket
      * - does NOT bind: OS will assign an source port
      * ---------------------------------------------------------- */
     setupSocket(&sd, portNumber, &server_address, MODE_CLIENT);
+
+    /* ----------------------------------------------------------
+     * Step 4: Explicitly bind the UDP socket to the same port as
+     * the TCP listener so the server's recvfrom-captured source
+     * port equals myListenPort.
+     * ---------------------------------------------------------- */
+    if (bindClientPort(sd, myListenPort) != 0) {
+        printf("Error: Could not bind UDP client port to %d\n", myListenPort);
+        close(sd);
+        close(tcpListenSd);
+        exit(1);
+    }
 
     // Print the destination IP and Port and Directory Path
     printf("Socket created, destination set to %s:%d\n", argv[1], portNumber);
     printf("Directory: %s\n", dirPath);
 
-    // Step 3: Create CHUNKS/ subdirectory inside the given directory
+    /* ----------------------------------------------------------
+     * Step 5: Discover the local IP the kernel would use to reach
+     * the multicast group. Same IP the server will capture via
+     * recvfrom on our uploads. Fatal at startup on failure -
+     * if we can't route to the group, we can't run.
+     * ---------------------------------------------------------- */
+    if (discoverSelfIP(&server_address, myIP, sizeof(myIP)) != 0) {
+        printf("Error: Could not determine local IP - check that your "
+               "host has a route to the multicast group %s\n", argv[1]);
+        close(sd);
+        close(tcpListenSd);
+        exit(1);
+    }
+    printf("Self IP: %s; listen port: %d\n", myIP, myListenPort);
+
+    // Step 6: Create CHUNKS/ subdirectory inside the given directory
     char chunksDir[1024];
     snprintf(chunksDir, sizeof(chunksDir), "%s/CHUNKS", dirPath);
 
@@ -99,22 +144,24 @@ int main(int argc, char *argv[]) {
         perror("mkdir");
         printf("Error: Could not create CHUNKS directory: %s\n", chunksDir);
         close(sd);
+        close(tcpListenSd);
         exit(1);
     }
     printf("CHUNKS directory: %s\n", chunksDir);
 
     printf("=====================================================\n\n");
 
-    // Step 4: Upload metadata for each file in the directory to the multicast group
+    // Step 7: Upload metadata for each file in the directory to the multicast group
     if (uploadDirectory(sd, &server_address, argv[1], portNumber, dirPath, chunksDir) != 0) {
         close(sd);
+        close(tcpListenSd);
         exit(1);
     }
 
     printf("All files processed and sent. Entering menu.\n");
 
     /* ----------------------------------------------------------
-     * Step 5: Event loop
+     * Step 8: Event loop
      *
      * select() blocks until user menu input (stdin) or the socket
      * receives a queryResponse from a server, then dispatch based
@@ -203,10 +250,11 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    
-    // Step 6 cleanup: walk the aggregated list, free every node, and close the socket.
+
+    // Step 9 cleanup: walk the aggregated list, free every node, and close the socket.
     freeFileRegistry(&aggregated);
     close(sd);
+    close(tcpListenSd);
 
     printf("Exiting...\n");
     return 0;
