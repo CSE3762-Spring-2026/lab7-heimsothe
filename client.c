@@ -177,7 +177,10 @@ int main(int argc, char *argv[]) {
         FD_ZERO(&fds);
         FD_SET(STDIN_FILENO, &fds);
         FD_SET(sd, &fds);
-        int max = (sd > STDIN_FILENO) ? sd : STDIN_FILENO;
+        FD_SET(tcpListenSd, &fds);
+        int max = STDIN_FILENO;
+        if (sd > max) max = sd;
+        if (tcpListenSd > max) max = tcpListenSd;
 
         // NULL timeout: block indefinitely until at least one fd is readable.
         int rc = select(max + 1, &fds, NULL, NULL, NULL);
@@ -247,6 +250,11 @@ int main(int argc, char *argv[]) {
                 printFileTable(aggregated);
                 printMenu();
             }
+        }
+
+        // TCP listen branch: a peer is requesting a chunk from us.
+        if (FD_ISSET(tcpListenSd, &fds)) {
+            serveChunkRequest(tcpListenSd, chunksDir);
         }
     }
 
