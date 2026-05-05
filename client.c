@@ -226,9 +226,9 @@ int main(int argc, char *argv[]) {
                  * ---------------------------------------------------------- */
             }
 
-            // choice == 2 (retrieve): placeholder until retrieveFile lands.
+            // choice == 2 (retrieve): drive the chunk pull pipeline.
             else if (choice == 2) {
-                printf("Retrieve not yet implemented.\n");
+                retrieveFile(aggregated, myIP, myListenPort);
                 printFileTable(aggregated);
                 printMenu();
             }

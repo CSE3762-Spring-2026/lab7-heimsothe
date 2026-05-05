@@ -27,6 +27,16 @@
 #include "file_processing.h"
 #include "chunk_transfer.h"
 
+
+// Forward declarations for file-internal helpers.
+static int promptFileChoice(struct FileInfo *aggregated);
+static struct FileInfo *findFileByIndex(struct FileInfo *head, int index);
+static int buildAvailPeers(struct FileInfo *target, const char *myIP, int myPort, int *availPeers, int *numAvail);
+static int pullChunkFromPeer(const Peer *peer, const ChunkMeta *cm, unsigned char *outBuf);
+static int validateChunkHash(const unsigned char *buf, size_t size, const char *expectedHash);
+static int validateAndWriteFile(struct FileInfo *target, const unsigned char *fileBuf);
+
+
 /* ================================================================
  * setupChunkListener():
  * Open a TCP listening socket on an ephemeral port (kernel picks),
@@ -188,12 +198,263 @@ void serveChunkRequest(int listenSd, const char *chunksDir) {
 
 /* ================================================================
  * retrieveFile():
- * Stub - to be implemented.
+ * Prompt user for file choice from `aggregated`, run the chunk
+ * pull pipeline, validate per-chunk and full-file hashes, write
+ * new<filename> to cwd on success.
+ *
+ * Parameters:
+ *   aggregated   - client's aggregated file registry
+ *   myIP         - this client's IP (for self-peer rejection)
+ *   myListenPort - this client's TCP listener port (also UDP-bound)
+ *
+ * Returns: 0 on success, -1 on any failure.
  * ================================================================ */
-int retrieveFile(struct FileInfo *aggregated, const char *myIP,
-                 int myListenPort) {
-    (void)aggregated;
-    (void)myIP;
-    (void)myListenPort;
-    return -1;
+int retrieveFile(struct FileInfo *aggregated, const char *myIP, int myListenPort) {
+    // Step 1: prompt for file choice.
+    int idx = promptFileChoice(aggregated);
+    if (idx < 0) return -1;
+
+    struct FileInfo *target = findFileByIndex(aggregated, idx);
+    if (target == NULL) {
+        printf("Invalid choice %d.\n", idx);
+        return -1;
+    }
+
+    // Step 2: filter peers, excluding self by (IP, Port) match.
+    int availPeers[MAXPEERS];
+    int numAvail = 0;
+    buildAvailPeers(target, myIP, myListenPort, availPeers, &numAvail);
+    if (numAvail == 0) {
+        printf("You're the only one who has '%s'. "
+               "Can't retrieve something from yourself.\n", target->filename);
+        return -1;
+    }
+
+    // Step 3: allocate the in-memory output buffer.
+    unsigned char *fileBuf = malloc((size_t)target->fileSize);
+    if (fileBuf == NULL) { perror("malloc(fileBuf)"); return -1; }
+
+    int64_t writeOffset = 0;
+    int currentPeerSlot = 0;     // index into availPeers[]
+
+    /* ----------------------------------------------------------
+     * Step 4: chunk pull loop.
+     * Stay on the current peer for as many chunks as it serves
+     * cleanly. On any failure (connect refused, hash mismatch,
+     * premature close), advance currentPeerSlot and retry the
+     * same chunk from the next peer. currentPeerSlot only
+     * advances - never resets.
+     * ---------------------------------------------------------- */
+    for (int c = 0; c < target->numberOfChunks; c++) {
+        ChunkMeta *cm = &target->chunks[c];
+        int success = 0;
+
+        while (currentPeerSlot < numAvail) {
+            Peer *peer = &target->peers[availPeers[currentPeerSlot]];
+            printf("  [chunk %d/%d] %d bytes from %s:%d ... ",
+                   c + 1, target->numberOfChunks, cm->chunkSize,
+                   peer->IP, peer->Port);
+            fflush(stdout);
+
+            if (pullChunkFromPeer(peer, cm, fileBuf + writeOffset) == 0) {
+                printf("OK\n");
+                success = 1;
+                break;
+            }
+            printf("FAILED. Switching peer.\n");
+            currentPeerSlot++;
+        }
+
+        if (!success) {
+            printf("  Retrieval failed: all peers exhausted at chunk %d/%d.\n",
+                   c + 1, target->numberOfChunks);
+            free(fileBuf);
+            return -1;
+        }
+        writeOffset += cm->chunkSize;
+    }
+
+    // Step 5: validate full-file hash and write new<filename>.
+    int rc = validateAndWriteFile(target, fileBuf);
+    free(fileBuf);
+    return rc;
+}
+
+
+/* ================================================================
+ * promptFileChoice():
+ * Prompt user for the 1-based file index from the aggregated table.
+ *
+ * Returns: parsed integer (1+) on success; -1 on EOF / empty input.
+ * ================================================================ */
+static int promptFileChoice(struct FileInfo *aggregated) {
+    if (aggregated == NULL) {
+        printf("No files known yet. Run a query first.\n");
+        return -1;
+    }
+    printf("Enter file choice number: ");
+    fflush(stdout);
+    char line[64];
+    if (fgets(line, sizeof(line), stdin) == NULL) return -1;
+    return atoi(line);
+}
+
+
+/* ================================================================
+ * findFileByIndex():
+ * Walk the aggregated registry, return the node whose 1-based index
+ * matches `index`. NULL if out of range.
+ * ================================================================ */
+static struct FileInfo *findFileByIndex(struct FileInfo *head, int index) {
+    int i = 1;
+    for (struct FileInfo *n = head; n != NULL; n = n->next, i++) {
+        if (i == index) return n;
+    }
+    return NULL;
+}
+
+
+/* ================================================================
+ * buildAvailPeers():
+ * Walk target->peers[] and produce a list of indexes pointing at
+ * peers that are NOT this client (self rejection by exact (IP, Port)
+ * match).
+ *
+ * Returns: 0; *numAvail is 0 if target has no other peers.
+ * ================================================================ */
+static int buildAvailPeers(struct FileInfo *target, const char *myIP,
+                           int myPort, int *availPeers, int *numAvail) {
+    int n = 0;
+    for (int i = 0; i < target->numberOfPeers; i++) {
+        if (strcmp(target->peers[i].IP, myIP) == 0 &&
+            target->peers[i].Port == myPort) {
+            continue;
+        }
+        availPeers[n++] = i;
+    }
+    *numAvail = n;
+    return 0;
+}
+
+
+/* ================================================================
+ * validateChunkHash():
+ * Hash `buf` (size bytes), hex-encode, compare with expectedHash.
+ *
+ * Returns: 0 if match, -1 if mismatch or hash failure.
+ * ================================================================ */
+static int validateChunkHash(const unsigned char *buf, size_t size,
+                             const char *expectedHash) {
+    unsigned char actual[SHA256_DIGEST_LENGTH];
+    if (computeSHA256(buf, size, actual) != 0) return -1;
+    char hex[SHA256_HEX_LENGTH];
+    hashToHex(actual, hex);
+    return (strcmp(hex, expectedHash) == 0) ? 0 : -1;
+}
+
+
+/* ================================================================
+ * pullChunkFromPeer():
+ * One TCP transaction:
+ *   1. socket + connect to peer
+ *   2. send getChunk JSON (in a send loop)
+ *   3. recv exactly cm->chunkSize bytes (in a recv loop)
+ *   4. validate per-chunk SHA-256 against cm->chunkName
+ *   5. close connection
+ *
+ * Returns: 0 on success, -1 on any failure (caller advances peer).
+ * ================================================================ */
+static int pullChunkFromPeer(const Peer *peer, const ChunkMeta *cm,
+                             unsigned char *outBuf) {
+    int conn = socket(AF_INET, SOCK_STREAM, 0);
+    if (conn < 0) { perror("socket"); return -1; }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port   = htons(peer->Port);
+    if (inet_pton(AF_INET, peer->IP, &addr.sin_addr) != 1) {
+        close(conn);
+        return -1;
+    }
+    if (connect(conn, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(conn);
+        return -1;
+    }
+
+    // Build and send the getChunk JSON.
+    cJSON *req = cJSON_CreateObject();
+    cJSON_AddStringToObject(req, "requestType", "getChunk");
+    cJSON_AddStringToObject(req, "chunkName",   cm->chunkName);
+    char *s = cJSON_PrintUnformatted(req);
+    size_t reqLen = strlen(s);
+
+    size_t sent = 0;
+    while (sent < reqLen) {
+        ssize_t n = send(conn, s + sent, reqLen - sent, 0);
+        if (n < 0) {
+            cJSON_free(s); cJSON_Delete(req); close(conn);
+            return -1;
+        }
+        sent += (size_t)n;
+    }
+    cJSON_free(s);
+    cJSON_Delete(req);
+
+    // Recv exactly chunkSize raw bytes (F1 framing).
+    size_t got = 0;
+    while (got < (size_t)cm->chunkSize) {
+        ssize_t n = recv(conn, outBuf + got, cm->chunkSize - got, 0);
+        if (n <= 0) { close(conn); return -1; }
+        got += (size_t)n;
+    }
+    close(conn);
+
+    // Validate per-chunk SHA-256.
+    if (validateChunkHash(outBuf, cm->chunkSize, cm->chunkName) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+
+/* ================================================================
+ * validateAndWriteFile():
+ * Compute the full-file SHA-256 over fileBuf. If it matches
+ * target->fullFileHash, write fileBuf to ./new<filename> and report
+ * success.
+ *
+ * Returns: 0 on success, -1 on any failure.
+ * ================================================================ */
+static int validateAndWriteFile(struct FileInfo *target,
+                                const unsigned char *fileBuf) {
+    unsigned char actual[SHA256_DIGEST_LENGTH];
+    if (computeSHA256(fileBuf, target->fileSize, actual) != 0) return -1;
+    char hex[SHA256_HEX_LENGTH];
+    hashToHex(actual, hex);
+    if (strcmp(hex, target->fullFileHash) != 0) {
+        printf("  Full-file hash mismatch.\n"
+               "    expected: %s\n    got:      %s\n",
+               target->fullFileHash, hex);
+        return -1;
+    }
+
+    char outName[200];
+    snprintf(outName, sizeof(outName), "new%s", target->filename);
+
+    FILE *fp = fopen(outName, "wb");
+    if (fp == NULL) { perror("fopen output"); return -1; }
+    size_t written = fwrite(fileBuf, 1, (size_t)target->fileSize, fp);
+    fclose(fp);
+
+    if (written != (size_t)target->fileSize) {
+        printf("  Short write: expected %lld bytes, wrote %zu.\n",
+               (long long)target->fileSize, written);
+        unlink(outName);
+        return -1;
+    }
+
+    printf("  Retrieved %s as %s (%lld bytes, hash verified).\n",
+           target->filename, outName, (long long)target->fileSize);
+    return 0;
 }
