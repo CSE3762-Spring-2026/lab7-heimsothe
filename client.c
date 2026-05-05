@@ -226,8 +226,15 @@ int main(int argc, char *argv[]) {
                  * ---------------------------------------------------------- */
             }
 
-            // explicit exit (2) or EOF / ^D (-2) (exit the loop)
-            else if (choice == 2 || choice == -2) {
+            // choice == 2 (retrieve): placeholder until retrieveFile lands.
+            else if (choice == 2) {
+                printf("Retrieve not yet implemented.\n");
+                printFileTable(aggregated);
+                printMenu();
+            }
+
+            // explicit exit (3) or EOF / ^D (-2) (exit the loop)
+            else if (choice == 3 || choice == -2) {
                 break;
             }
 
@@ -417,8 +424,9 @@ static int sendQuery(int sd, const struct sockaddr_in *server_address) {
  *
  * Returns:
  *    1   -> user entered "1" (query)
- *    2   -> user entered "2" (exit)
- *   -1   -> invalid input (empty line, non-"1"/"2" text)
+ *    2   -> user entered "2" (retrieve)
+ *    3   -> user entered "3" (exit)
+ *   -1   -> invalid input (empty line, non-"1"/"2"/"3" text)
  *   -2   -> EOF on stdin (Ctrl-D or closed stdin)
  * ================================================================ */
 static int readMenuChoice(void) {
@@ -438,9 +446,10 @@ static int readMenuChoice(void) {
         line[len - 1] = '\0';
     }
 
-    // Step 3: Strict match. Anything other than exactly "1" or "2" is invalid.
+    // Step 3: Strict match. Anything other than "1", "2", or "3" is invalid.
     if (strcmp(line, "1") == 0) return 1;
     if (strcmp(line, "2") == 0) return 2;
+    if (strcmp(line, "3") == 0) return 3;
     return -1;
 }
 
@@ -482,7 +491,8 @@ static void printFileTable(struct FileInfo *head) {
 static void printMenu(void) {
     printf("Select an option:\n");
     printf("1. Request JSON of files from servers\n");
-    printf("2. Exit\n");
+    printf("2. Retrieve a file\n");
+    printf("3. Exit\n");
     printf("> ");
     fflush(stdout);
 }
